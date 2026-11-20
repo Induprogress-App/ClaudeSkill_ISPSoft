@@ -811,7 +811,7 @@ def cmd_online(a):
                 tekst = tekst_dialogu(h)
                 niskie = tekst.lower()
                 if "not consistent" in niskie or "download it again" in niskie or "compile" in niskie:
-                    odp = _kliknij_przycisk(h, ("Tak", "Yes"))
+                    odp = _kliknij_przycisk(h, ("Tak", "Yes", "OK"))  # "Program has not been compiled yet..." ma OK/Anuluj
                 elif "run mode" in niskie or "running state" in niskie or "stop plc" in niskie:
                     odp = _kliknij_przycisk(h, ("OK", "Tak", "Yes"))
                 else:
