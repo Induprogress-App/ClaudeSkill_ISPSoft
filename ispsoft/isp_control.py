@@ -14,7 +14,9 @@ Polecenia:
   online --potwierdzam          tryb online; gdy kod w sterowniku jest inny, wgrywa projekt (uwaga: do sterownika przypisanego
                                 w ISPSoft - symulatora albo PRAWDZIWEGO) i odpowiada na pytania ISPSoft
   offline                       wyjscie z trybu online
-  online-edit --potwierdzam     wlacza Online Edit Mode (potem st-replace); online-update --potwierdzam wgrywa zmiany do sterownika
+  status                        tryb ISPSoft z paska stanu: offline | online | online-stop | online-edit
+  run | stop --potwierdzam      RUN / STOP sterownika w trybie online (pytania ISPSoft obsluguje sam)
+  online-edit [on|off] --potwierdzam   wlacza/wylacza Online Edit Mode (potem st-replace); online-update --potwierdzam wgrywa zmiany do sterownika
   modbus-read ADRES [ILE]       odczyt Modbus TCP: Dn (rejestry; --float/--dint), Mn/SMn/Sn/Yn (cewki); --host --port
   modbus-write ADRES WARTOSC    zapis Modbus TCP (host inny niz lokalny wymaga --potwierdzam)
 
@@ -687,8 +689,10 @@ def _kliknij_przycisk(okno, nazwy):
     return None
 
 
-def czy_online(glowne):
-    """Tryb online rozpoznany po zielonych pikselach wskaznika RUN w pasku stanu (offline: szary)."""
+def tryb_ispsoft(glowne):
+    """Rozpoznaje tryb ISPSoft z paska stanu (tekst paska jest rysowany przez DevExpress, wiec nie da sie go odczytac
+    wiadomosciami ani UI Automation): analiza kolorow zrzutu paska. Zwraca 'offline', 'online' (zielony wskaznik/RUN)
+    albo 'online-edit' (czerwony napis On-line Edit). Stan online STOP nie byl badany."""
     gdi = ctypes.WinDLL("gdi32")
     gdi.CreateCompatibleDC.restype = ctypes.c_void_p
     gdi.CreateCompatibleBitmap.restype = ctypes.c_void_p
@@ -725,11 +729,29 @@ def czy_online(glowne):
     gdi.DeleteDC(mdc)
     user32.ReleaseDC(0, dc)
     b = bytes(buf)
-    kolorowe = 0
-    for i in range(0, len(b), 4):
-        if b[i + 1] > b[i] + 80 and b[i + 1] > b[i + 2] + 80:  # zielony wskaznik RUN (BGRA)
-            kolorowe += 1
-    return kolorowe >= 20
+    zielone = czerwone = 0
+    cx_min, cx_max = w, 0
+    for i in range(0, len(b), 4):  # BGRA
+        bl, g, rr = b[i], b[i + 1], b[i + 2]
+        if g > 100 and rr < 60 and bl < 60:  # zielony wskaznik/napis RUN to (0,132,0)
+            zielone += 1
+        elif rr > 220 and g < 60 and bl < 60:  # jaskrawa czerwien (ciemne brazy to wygladzanie tekstu)
+            czerwone += 1
+            x = (i // 4) % w
+            cx_min, cx_max = min(cx_min, x), max(cx_max, x)
+    if czerwone >= 15:  # czerwony napis: "STOP" jest waski (ok. 30 px), "On-line Edit" szeroki (ok. 65 px)
+        return "online-stop" if cx_max - cx_min < 45 else "online-edit"
+    return "online" if zielone >= 20 else "offline"
+
+
+def czy_online(glowne):
+    return tryb_ispsoft(glowne) != "offline"
+
+
+def cmd_status(a):
+    glowne = wybierz_okno(a.pid, a.title)
+    print(tryb_ispsoft(glowne))
+    return 0
 
 
 def cmd_online(a):
@@ -742,7 +764,7 @@ def cmd_online(a):
     glowne = wybierz_okno(a.pid, a.title)
     pid = pid_okna(glowne)
     if czy_online(glowne):
-        print("juz w trybie online - bez zmian")
+        print("juz w trybie online (%s) - bez zmian" % tryb_ispsoft(glowne))
         return 0
     pasek, _ = znajdz_kontrolki(glowne, lista_opcjonalna=True)
     kliknij(pasek, ONLINE_X, ONLINE_Y)
@@ -795,19 +817,31 @@ def _wymagaj_online(glowne):
 
 
 def cmd_online_edit(a):
-    """Wlacza tryb Online Edit Mode (w trybie online): potem st-get / st-replace zmieniaja program w sterowniku
-    dopiero po online-update. Ponowne wywolanie przelacza tryb z powrotem (jak przycisk)."""
+    """Online Edit Mode: 'on' (domyslnie) wlacza, 'off' wylacza; stan sprawdzany po pasku stanu, wiec polecenie jest
+    idempotentne. Potem st-get / st-replace zmieniaja program dopiero po online-update."""
     if not a.potwierdzam:
         raise Blad("online-edit zmienia program w przypisanym sterowniku (symulator albo PRAWDZIWY) - powtorz z --potwierdzam")
     glowne = wybierz_okno(a.pid, a.title)
-    _wymagaj_online(glowne)
+    pid = pid_okna(glowne)
+    chce = "online-edit" if a.tryb == "on" else "online"
+    stan = tryb_ispsoft(glowne)
+    if stan == "offline":
+        raise Blad("ISPSoft nie jest w trybie online (najpierw: online --potwierdzam)")
+    if stan == chce:
+        print("bez zmian: %s" % stan)
+        return 0
     pasek, _ = znajdz_kontrolki(glowne, lista_opcjonalna=True)
     kliknij(pasek, ONLINE_EDIT_X, ONLINE_Y)
-    time.sleep(2)
-    for d in dialogi_procesu(pid_okna(glowne)):
-        raise Blad("ISPSoft pokazal okno '%s': %s" % (tekst_okna(d), tekst_dialogu(d)))
-    print("przelaczono Online Edit Mode (pasek stanu: 'On-line Edit' = wlaczony)")
-    return 0
+    start = time.time()
+    while time.time() - start < a.timeout:
+        time.sleep(1.0)
+        for h in okna_procesu(pid):
+            if klasa_okna(h) == "#32770":
+                raise Blad("ISPSoft pokazal dialog '%s': %s" % (tekst_okna(h), tekst_dialogu(h)))
+        if tryb_ispsoft(glowne) == chce:
+            print("tryb: %s" % chce)
+            return 0
+    raise Blad("tryb nie zmienil sie na %s w %d s (obecnie: %s)" % (chce, a.timeout, tryb_ispsoft(glowne)))
 
 
 def cmd_online_update(a):
@@ -849,6 +883,49 @@ def cmd_online_update(a):
                 else:
                     raise Blad("nieznany dialog ISPSoft '%s': %s" % (tekst_okna(h), tekst))
     raise Blad("brak potwierdzenia 'Update Completed' w %d s%s" % (a.timeout, "" if potwierdzono else " (dialog potwierdzenia sie nie pojawil)"))
+
+
+# Przyciski Run (zielony) i Stop (czerwony) na pasku "PLC" (wspolrzedne klienta paska, ISPSoft 3.24).
+RUN_X, STOP_X = 20, 43
+
+
+def _run_stop(a, chce, x, pytania):
+    if not a.potwierdzam:
+        raise Blad("zmiana RUN/STOP dotyczy przypisanego sterownika (symulator albo PRAWDZIWY, maszyna moze sie zatrzymac) "
+                   "- powtorz z --potwierdzam")
+    glowne = wybierz_okno(a.pid, a.title)
+    pid = pid_okna(glowne)
+    stan = tryb_ispsoft(glowne)
+    if stan == "offline":
+        raise Blad("ISPSoft nie jest w trybie online (najpierw: online --potwierdzam)")
+    if (chce == "online-stop") == (stan == "online-stop"):
+        print("bez zmian: %s" % stan)
+        return 0
+    pasek, _ = znajdz_kontrolki(glowne, lista_opcjonalna=True)
+    kliknij(pasek, x, ONLINE_Y)
+    start = time.time()
+    while time.time() - start < a.timeout:
+        time.sleep(1.0)
+        for h in okna_procesu(pid):
+            if klasa_okna(h) == "#32770":
+                tekst = tekst_dialogu(h)
+                if any(p in tekst.lower() for p in pytania):
+                    print("dialog: %s -> %s" % (tekst[:60], _kliknij_przycisk(h, ("Tak", "Yes", "OK"))))
+                else:
+                    raise Blad("nieznany dialog ISPSoft '%s': %s" % (tekst_okna(h), tekst))
+        nowy = tryb_ispsoft(glowne)
+        if (nowy == "online-stop") == (chce == "online-stop") and not okna_procesu(pid):
+            print("tryb: %s" % nowy)
+            return 0
+    raise Blad("stan nie zmienil sie w %d s (obecnie: %s)" % (a.timeout, tryb_ispsoft(glowne)))
+
+
+def cmd_stop(a):
+    return _run_stop(a, "online-stop", STOP_X, ("stop plc",))
+
+
+def cmd_run(a):
+    return _run_stop(a, "online", RUN_X, ("run", "start"))
 
 
 def cmd_offline(a):
@@ -1060,8 +1137,19 @@ def main():
         p = sub.add_parser(nazwa)
         p.add_argument("--pid", type=int)
         p.add_argument("--title")
-        p.add_argument("--timeout", type=int, default=120)
+        p.add_argument("--timeout", type=int, default=120 if nazwa == "online-update" else 15)
+        if nazwa == "online-edit":
+            p.add_argument("tryb", nargs="?", choices=("on", "off"), default="on")
         p.add_argument("--potwierdzam", action="store_true", help="potwierdzenie zmiany programu w przypisanym sterowniku")
+    for nazwa in ("run", "stop"):
+        p = sub.add_parser(nazwa)
+        p.add_argument("--pid", type=int)
+        p.add_argument("--title")
+        p.add_argument("--timeout", type=int, default=20)
+        p.add_argument("--potwierdzam", action="store_true", help="potwierdzenie zmiany RUN/STOP przypisanego sterownika")
+    pst = sub.add_parser("status")
+    pst.add_argument("--pid", type=int)
+    pst.add_argument("--title")
     pf = sub.add_parser("offline")
     pf.add_argument("--pid", type=int)
     pf.add_argument("--title")
@@ -1087,7 +1175,7 @@ def main():
     try:
         return {"list": cmd_list, "open": cmd_open, "close": cmd_close, "compile": cmd_compile, "read": cmd_read,
                 "save": cmd_save, "st-open": cmd_st_open, "st-get": cmd_st_get, "st-replace": cmd_st_replace,
-                "online": cmd_online, "offline": cmd_offline, "online-edit": cmd_online_edit,
+                "online": cmd_online, "offline": cmd_offline, "status": cmd_status, "run": cmd_run, "stop": cmd_stop, "online-edit": cmd_online_edit,
                 "online-update": cmd_online_update, "modbus-read": cmd_modbus_read,
                 "modbus-write": cmd_modbus_write}[a.cmd](a)
     except Blad as e:
