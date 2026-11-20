@@ -92,6 +92,10 @@ python isp_control.py save    [--pid N | --title T]                   # zapis pr
 python isp_control.py st-open NAZWA [--pid N]                         # otwarcie bloku/programu ST z drzewa projektu
 python isp_control.py st-get  [--blok N] [--od A --do B] [--out p.txt] # odczyt kodu ST z otwartego edytora
 python isp_control.py st-replace OD DO [--plik p.txt | --tekst "a\nb" | --usun] [--blok N]   # zamiana linii
+python isp_control.py online --potwierdzam      # tryb online + wgranie projektu do przypisanego sterownika (symulator albo PRAWDZIWY)
+python isp_control.py offline                   # wyjscie z trybu online
+python isp_control.py modbus-read D1165 3 --float --port 10004   # odczyt Modbus TCP (Dn, Mn, SMn, Sn, Yn; numeracja AS od 0)
+python isp_control.py modbus-write M100 1 --port 10004          # zapis Modbus TCP; host inny niz lokalny wymaga --potwierdzam
 python isp_control.py compile [--pid N | --title T] [--out wynik.txt] [--timeout 60]
 python isp_control.py read    [--pid N | --title T] [--out wynik.txt]   # sam odczyt panelu Compile Message
 ```

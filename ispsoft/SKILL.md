@@ -41,6 +41,7 @@ Wymaga tylko Pythona 3 – uruchamiaj je jako `python "<katalog skilla>/isp_code
    `python isp_control.py compile --pid N [--out wynik.txt]` (opis: `README.md`). Nie rusza myszy ani okna na wierzchu,
    kilka instancji kompiluje się równolegle. Kod wyjścia 1 = błędy kompilacji. Kod ST bloku otwartego w oknie można czytać i poprawiać wprost:
    `st-open NAZWA`, `st-get --od A --do B`, `st-replace OD DO --tekst "..."` (potem `compile`) – bez zamykania ISPSoft;
+   `online --potwierdzam` wgrywa projekt do sterownika przypisanego w ISPSoft (może to być PRAWDZIWY sterownik – pytaj użytkownika), `offline` wychodzi z online; `modbus-read/-write` (Dn, Mn…; host nielokalny wymaga --potwierdzam) służą do testów na symulatorze. Wyjścia bez adresu czytać przez tymczasowe `M100 := Wyjscie;` w kodzie ST.
    zmiana jest tylko w oknie, dopóki nie zapiszesz projektu (`save` nadpisuje plik `.isp` – tylko za zgodą użytkownika
    albo na kopii; opis i ograniczenia: `README.md`).
    Po skończeniu zamknij instancję otwartą

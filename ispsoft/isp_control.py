@@ -11,6 +11,11 @@ Polecenia:
   st-open NAZWA                 otwiera w oknie blok funkcyjny / program ST z drzewa projektu (dwuklik)
   st-get [--blok N] [--od A --do B]            odczyt kodu ST z otwartego edytora (cale albo zakres linii)
   st-replace OD DO [--plik|--tekst|--usun]     zamiana linii OD..DO na nowe (DO = OD-1: wstawienie przed linia OD)
+  online --potwierdzam          tryb online; gdy kod w sterowniku jest inny, wgrywa projekt (uwaga: do sterownika przypisanego
+                                w ISPSoft - symulatora albo PRAWDZIWEGO) i odpowiada na pytania ISPSoft
+  offline                       wyjscie z trybu online
+  modbus-read ADRES [ILE]       odczyt Modbus TCP: Dn (rejestry; --float/--dint), Mn/SMn/Sn/Yn (cewki); --host --port
+  modbus-write ADRES WARTOSC    zapis Modbus TCP (host inny niz lokalny wymaga --potwierdzam)
 
 Dziala tylko w Windows, tylko biblioteka standardowa. Okno nie musi byc na wierzchu ani widoczne
 (moze byc zminimalizowane): polecenie Compile jest wysylane jako wiadomosci myszy do paska narzedzi,
@@ -640,6 +645,239 @@ def cmd_st_replace(a):
     return 0
 
 
+# ---------------------------------------------------------------------------------------------
+# Tryb online i wgrywanie programu do sterownika przypisanego w ISPSoft (symulator albo prawdziwy!)
+# ---------------------------------------------------------------------------------------------
+# Przycisk Online Mode na pasku "PLC", wspolrzedne klienta paska (ISPSoft 3.24).
+ONLINE_X, ONLINE_Y = 173, 12
+
+
+def okna_procesu(pid):
+    """Widoczne okna najwyzszego poziomu procesu: dialogi (#32770) i okno transferu (TForm_UpDownloader)."""
+    wynik = []
+
+    def cb(hh, _):
+        if pid_okna(hh) == pid and user32.IsWindowVisible(hh) and klasa_okna(hh) in ("#32770", "TForm_UpDownloader"):
+            wynik.append(hh)
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(cb), 0)
+    return wynik
+
+
+def _kliknij_przycisk(okno, nazwy):
+    """Klika pierwszy przycisk okna o jednej z podanych nazw (bez &); zwraca nazwe albo None."""
+    for d in dzieci(okno):
+        t = tekst_okna(d).replace("&", "")
+        if t in nazwy and user32.IsWindowEnabled(d):
+            kliknij(d, 15, 10)
+            return t
+    return None
+
+
+def czy_online(glowne):
+    """Tryb online rozpoznany po zielonych pikselach wskaznika RUN w pasku stanu (offline: szary)."""
+    gdi = ctypes.WinDLL("gdi32")
+    gdi.CreateCompatibleDC.restype = ctypes.c_void_p
+    gdi.CreateCompatibleBitmap.restype = ctypes.c_void_p
+    gdi.SelectObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    gdi.DeleteObject.argtypes = [ctypes.c_void_p]
+    gdi.DeleteDC.argtypes = [ctypes.c_void_p]
+    gdi.CreateCompatibleBitmap.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+    gdi.CreateCompatibleDC.argtypes = [ctypes.c_void_p]
+    gdi.GetDIBits.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wt.UINT, wt.UINT, ctypes.c_void_p, ctypes.c_void_p, wt.UINT]
+    user32.GetDC.restype = ctypes.c_void_p
+    user32.GetDC.argtypes = [wt.HWND]
+    user32.ReleaseDC.argtypes = [wt.HWND, ctypes.c_void_p]
+    user32.PrintWindow.argtypes = [wt.HWND, ctypes.c_void_p, wt.UINT]
+    paski = [d for d in dzieci(glowne) if klasa_okna(d) == "TdxStatusBar"]
+    if not paski:
+        raise Blad("nie znaleziono paska stanu ISPSoft")
+    r = wt.RECT()
+    user32.GetWindowRect(paski[0], ctypes.byref(r))
+    w, h = r.right - r.left, r.bottom - r.top
+
+    class BMI(ctypes.Structure):
+        _fields_ = [("s", wt.DWORD), ("w", wt.LONG), ("h", wt.LONG), ("p", wt.WORD), ("b", wt.WORD), ("c", wt.DWORD),
+                    ("i", wt.DWORD), ("x", wt.LONG), ("y", wt.LONG), ("u", wt.DWORD), ("m", wt.DWORD)]
+
+    dc = user32.GetDC(0)
+    mdc = gdi.CreateCompatibleDC(dc)
+    bm = gdi.CreateCompatibleBitmap(dc, w, h)
+    gdi.SelectObject(mdc, bm)
+    user32.PrintWindow(paski[0], mdc, 2)
+    bi = BMI(ctypes.sizeof(BMI), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+    buf = (ctypes.c_ubyte * (w * h * 4))()
+    gdi.GetDIBits(mdc, bm, 0, h, buf, ctypes.byref(bi), 0)
+    gdi.DeleteObject(bm)
+    gdi.DeleteDC(mdc)
+    user32.ReleaseDC(0, dc)
+    b = bytes(buf)
+    kolorowe = 0
+    for i in range(0, len(b), 4):
+        if b[i + 1] > b[i] + 80 and b[i + 1] > b[i + 2] + 80:  # zielony wskaznik RUN (BGRA)
+            kolorowe += 1
+    return kolorowe >= 20
+
+
+def cmd_online(a):
+    """Przechodzi w tryb online; gdy kod w sterowniku jest inny niz w projekcie, wgrywa projekt (Transfer)
+    i odpowiada na pytania ISPSoft (kompilacja, zatrzymanie, powrot do RUN) zgodnie z procedura reczna."""
+    if not a.potwierdzam:
+        raise Blad("polecenie online wgrywa program do sterownika przypisanego w ISPSoft - to moze byc PRAWDZIWY "
+                   "sterownik, nie symulator. Sprawdz przypisanie (pasek stanu: 'simAS, [AS200 Simulator]' = symulator) "
+                   "i powtorz z --potwierdzam")
+    glowne = wybierz_okno(a.pid, a.title)
+    pid = pid_okna(glowne)
+    if czy_online(glowne):
+        print("juz w trybie online - bez zmian")
+        return 0
+    pasek, _ = znajdz_kontrolki(glowne, lista_opcjonalna=True)
+    kliknij(pasek, ONLINE_X, ONLINE_Y)
+    start = time.time()
+    ostatnia_akcja = time.time()
+    transfer_klikniec = 0
+    cichych = 0
+    while time.time() - start < a.timeout:
+        time.sleep(1.0)
+        okna = [h for h in okna_procesu(pid)]
+        if not okna:
+            cichych += 1
+            if cichych >= 4 and czy_online(glowne):
+                print("tryb online (czas %.0f s%s)" % (time.time() - start,
+                                                       ", program wgrany" if transfer_klikniec else ", wgranie niepotrzebne"))
+                return 0
+            if cichych >= 15:
+                raise Blad("brak dialogow, a ISPSoft nie jest w trybie online")
+            continue
+        cichych = 0
+        for h in okna:
+            if klasa_okna(h) == "#32770":
+                tekst = tekst_dialogu(h)
+                niskie = tekst.lower()
+                if "not consistent" in niskie or "download it again" in niskie or "compile" in niskie:
+                    odp = _kliknij_przycisk(h, ("Tak", "Yes"))
+                elif "run mode" in niskie or "running state" in niskie or "stop plc" in niskie:
+                    odp = _kliknij_przycisk(h, ("OK", "Tak", "Yes"))
+                else:
+                    raise Blad("nieznany dialog ISPSoft '%s': %s" % (tekst_okna(h), tekst))
+                print("dialog: %s -> %s" % (tekst[:70].replace("\n", " "), odp))
+                ostatnia_akcja = time.time()
+            else:  # okno transferu: pierwszy raz Transfer, potem ponowienie, gdy dlugo bez ruchu
+                nazwy = ("Transfer",) if transfer_klikniec == 0 else ("Transfer", "Transfer again")
+                if transfer_klikniec == 0 or time.time() - ostatnia_akcja > a.ponow:
+                    if transfer_klikniec <= 3 and _kliknij_przycisk(h, nazwy):
+                        transfer_klikniec += 1
+                        ostatnia_akcja = time.time()
+                        print("klik Transfer (%d)" % transfer_klikniec)
+    raise Blad("tryb online nie zostal osiagniety w %d s (sprawdz okno ISPSoft)" % a.timeout)
+
+
+def cmd_offline(a):
+    """Wychodzi z trybu online (ten sam przycisk Online Mode); nic nie wgrywa."""
+    glowne = wybierz_okno(a.pid, a.title)
+    pid = pid_okna(glowne)
+    if not czy_online(glowne):
+        print("juz offline - bez zmian")
+        return 0
+    pasek, _ = znajdz_kontrolki(glowne, lista_opcjonalna=True)
+    kliknij(pasek, ONLINE_X, ONLINE_Y)
+    start = time.time()
+    while time.time() - start < a.timeout:
+        time.sleep(1.0)
+        for h in okna_procesu(pid):
+            if klasa_okna(h) == "#32770":
+                raise Blad("ISPSoft pokazal dialog '%s': %s" % (tekst_okna(h), tekst_dialogu(h)))
+        if not czy_online(glowne):
+            print("tryb offline")
+            return 0
+    raise Blad("nie wyszedl z trybu online w %d s" % a.timeout)
+
+
+# ---------------------------------------------------------------------------------------------
+# Modbus TCP (symulator AS albo sterownik): odczyt i zapis rejestrow D i cewek M, S, SM, Y
+# ---------------------------------------------------------------------------------------------
+# Adresy Modbus serii AS (numerowane od 0): D0..D29999 -> 0..29999 (rejestry), M0.. -> 0.. (cewki),
+# SM0.. -> 16384.., S0.. -> 20480.., Y0.0.. -> 40960.. (cewki).
+MB_BITY = {"M": 0, "SM": 16384, "S": 20480, "Y": 40960}
+
+
+def _mb_adres(tekst):
+    import re
+    m = re.match(r"^(D|M|SM|S|Y)(\d+)$", tekst.upper())
+    if not m:
+        raise Blad("adres '%s' - obslugiwane: Dn (rejestr), Mn, SMn, Sn, Yn (cewki)" % tekst)
+    typ, n = m.group(1), int(m.group(2))
+    return ("D", n) if typ == "D" else ("B", MB_BITY[typ] + n)
+
+
+def _mb_wymiana(a, pdu):
+    import socket
+    if a.host not in ("127.0.0.1", "localhost", "::1") and not a.potwierdzam:
+        raise Blad("host %s nie jest lokalny - to moze byc prawdziwy sterownik; dodaj --potwierdzam" % a.host)
+    try:
+        s = socket.create_connection((a.host, a.port), 3)
+    except OSError as e:
+        raise Blad("brak polaczenia Modbus TCP z %s:%d (%s)" % (a.host, a.port, e))
+    with s:
+        s.settimeout(3)
+        s.sendall(struct.pack(">HHHB", 1, 0, len(pdu) + 1, a.unit) + pdu)
+        odp = s.recv(512)
+    if len(odp) < 9:
+        raise Blad("za krotka odpowiedz Modbus")
+    pdu_o = odp[7:]
+    if pdu_o[0] & 0x80:
+        raise Blad("Modbus: wyjatek %d na adresie" % pdu_o[1])
+    return pdu_o
+
+
+def _mb_odczyt_slow(a, adres, n):
+    o = _mb_wymiana(a, struct.pack(">BHH", 3, adres, n))
+    return list(struct.unpack(">" + "H" * n, o[2:2 + 2 * n]))
+
+
+def _float_ze_slow(w):  # mlodsze slowo pierwsze (jak w AS)
+    return struct.unpack("<f", struct.pack("<HH", w[0], w[1]))[0]
+
+
+def cmd_modbus_read(a):
+    rodzaj, adres = _mb_adres(a.adres)
+    if rodzaj == "B":
+        o = _mb_wymiana(a, struct.pack(">BHH", 1, adres, a.ile))
+        bity = [(o[2 + i // 8] >> (i % 8)) & 1 for i in range(a.ile)]
+        import re
+        typ, n0 = re.match(r"^([A-Za-z]+)(\d+)$", a.adres).groups()
+        print(" ".join("%s%d=%d" % (typ.upper(), int(n0) + i, v) for i, v in enumerate(bity)))
+        return 0
+    n = a.ile * (2 if a.float or a.dint else 1)
+    w = _mb_odczyt_slow(a, adres, n)
+    if a.float:
+        print(" ".join("%g" % _float_ze_slow(w[i:i + 2]) for i in range(0, n, 2)))
+    elif a.dint:
+        print(" ".join(str(struct.unpack("<i", struct.pack("<HH", w[i], w[i + 1]))[0]) for i in range(0, n, 2)))
+    else:
+        print(" ".join(str(x) for x in w))
+    return 0
+
+
+def cmd_modbus_write(a):
+    rodzaj, adres = _mb_adres(a.adres)
+    if rodzaj == "B":
+        if a.wartosc not in ("0", "1"):
+            raise Blad("cewka przyjmuje 0 albo 1")
+        _mb_wymiana(a, struct.pack(">BHH", 5, adres, 0xFF00 if a.wartosc == "1" else 0))
+    else:
+        if a.float:
+            slowa = struct.unpack("<HH", struct.pack("<f", float(a.wartosc)))
+        elif a.dint:
+            slowa = struct.unpack("<HH", struct.pack("<i", int(a.wartosc)))
+        else:
+            slowa = (int(a.wartosc) & 0xFFFF,)
+        _mb_wymiana(a, struct.pack(">BHHB", 16, adres, len(slowa), 2 * len(slowa)) + struct.pack(">" + "H" * len(slowa), *slowa))
+    print("zapisano %s = %s" % (a.adres.upper(), a.wartosc))
+    return 0
+
+
 def cmd_list(_a):
     for h in okna_ispsoft():
         print("pid %d  hwnd %d  %s" % (pid_okna(h), h, tekst_okna(h)))
@@ -733,6 +971,30 @@ def main():
             p.add_argument("--plik", help="plik UTF-8 z nowymi liniami")
             p.add_argument("--tekst", help="nowe linie w parametrze, rozdzielone \\n")
             p.add_argument("--usun", action="store_true", help="usun zakres (bez nowych linii)")
+    po = sub.add_parser("online")
+    po.add_argument("--pid", type=int)
+    po.add_argument("--title")
+    po.add_argument("--timeout", type=int, default=180)
+    po.add_argument("--ponow", type=int, default=20, help="po ilu sekundach bez ruchu ponowic Transfer (domyslnie 20)")
+    po.add_argument("--potwierdzam", action="store_true",
+                    help="potwierdzenie, ze przypisany sterownik (symulator albo prawdziwy) moze dostac program")
+    pf = sub.add_parser("offline")
+    pf.add_argument("--pid", type=int)
+    pf.add_argument("--title")
+    pf.add_argument("--timeout", type=int, default=20)
+    for nazwa in ("modbus-read", "modbus-write"):
+        p = sub.add_parser(nazwa)
+        p.add_argument("adres", help="Dn (rejestr), Mn, SMn, Sn, Yn (cewki), numeracja serii AS od 0")
+        if nazwa == "modbus-read":
+            p.add_argument("ile", type=int, nargs="?", default=1)
+        else:
+            p.add_argument("wartosc")
+        p.add_argument("--float", action="store_true", help="REAL (2 slowa, mlodsze pierwsze)")
+        p.add_argument("--dint", action="store_true", help="DINT (2 slowa, mlodsze pierwsze)")
+        p.add_argument("--host", default="127.0.0.1")
+        p.add_argument("--port", type=int, default=502)
+        p.add_argument("--unit", type=int, default=1)
+        p.add_argument("--potwierdzam", action="store_true", help="wymagane dla hosta innego niz lokalny")
     try:
         sys.stdout.reconfigure(errors="replace")
     except Exception:
@@ -740,7 +1002,9 @@ def main():
     a = ap.parse_args()
     try:
         return {"list": cmd_list, "open": cmd_open, "close": cmd_close, "compile": cmd_compile, "read": cmd_read,
-                "save": cmd_save, "st-open": cmd_st_open, "st-get": cmd_st_get, "st-replace": cmd_st_replace}[a.cmd](a)
+                "save": cmd_save, "st-open": cmd_st_open, "st-get": cmd_st_get, "st-replace": cmd_st_replace,
+                "online": cmd_online, "offline": cmd_offline, "modbus-read": cmd_modbus_read,
+                "modbus-write": cmd_modbus_write}[a.cmd](a)
     except Blad as e:
         print("BLAD: %s" % e, file=sys.stderr)
         return 2
