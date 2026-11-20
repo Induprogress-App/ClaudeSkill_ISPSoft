@@ -689,7 +689,7 @@ def _kliknij_przycisk(okno, nazwy):
     return None
 
 
-def tryb_ispsoft(glowne):
+def _tryb_ze_zrzutu(glowne):
     """Rozpoznaje tryb ISPSoft z paska stanu (tekst paska jest rysowany przez DevExpress, wiec nie da sie go odczytac
     wiadomosciami ani UI Automation): analiza kolorow zrzutu paska. Zwraca 'offline', 'online' (zielony wskaznik/RUN)
     albo 'online-edit' (czerwony napis On-line Edit). Stan online STOP nie byl badany."""
@@ -742,6 +742,22 @@ def tryb_ispsoft(glowne):
     if czerwone >= 15:  # czerwony napis: "STOP" jest waski (ok. 30 px), "On-line Edit" szeroki (ok. 65 px)
         return "online-stop" if cx_max - cx_min < 45 else "online-edit"
     return "online" if zielone >= 20 else "offline"
+
+
+def tryb_ispsoft(glowne):
+    """Tryb ISPSoft (offline / online / online-stop / online-edit). Zminimalizowany ISPSoft chowa glowne okno, a jego
+    zrzut jest wtedy czarny - okno jest na ulamek sekundy pokazywane bez aktywacji (SW_SHOWNA), fotografowane
+    i ukrywane z powrotem (moze mignac na ekranie, nie zabiera fokusu)."""
+    ukryte = not user32.IsWindowVisible(glowne)
+    if ukryte:
+        user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+        user32.ShowWindow(glowne, 8)  # SW_SHOWNA
+        time.sleep(0.8)
+    try:
+        return _tryb_ze_zrzutu(glowne)
+    finally:
+        if ukryte:
+            user32.ShowWindow(glowne, 0)  # SW_HIDE
 
 
 def czy_online(glowne):
