@@ -14,6 +14,7 @@ Polecenia:
   online --potwierdzam          tryb online; gdy kod w sterowniku jest inny, wgrywa projekt (uwaga: do sterownika przypisanego
                                 w ISPSoft - symulatora albo PRAWDZIWEGO) i odpowiada na pytania ISPSoft
   offline                       wyjscie z trybu online
+  online-edit --potwierdzam     wlacza Online Edit Mode (potem st-replace); online-update --potwierdzam wgrywa zmiany do sterownika
   modbus-read ADRES [ILE]       odczyt Modbus TCP: Dn (rejestry; --float/--dint), Mn/SMn/Sn/Yn (cewki); --host --port
   modbus-write ADRES WARTOSC    zapis Modbus TCP (host inny niz lokalny wymaga --potwierdzam)
 
@@ -409,12 +410,12 @@ def ustaw_tekst(ed, tekst):
     start = time.time()
     while time.time() - start < 5.0:
         if tekst_edytora(ed) == tekst:
-            return True
+            break
         time.sleep(0.1)
     return tekst_edytora(ed) == tekst
 
 
-def zastap_linie(ed, od, do, nowe):
+def zastap_linie(ed, od, do, nowe, oznacz=False):
     """Zamienia linie od..do (numeracja od 1) na liste nowych linii. do = od-1 oznacza wstawienie przed linia od.
     Pusta lista nowych linii usuwa zakres. Zwraca (stary, nowy) tekst; przy bledzie przywraca oryginal."""
     oryginal = tekst_edytora(ed)
@@ -426,6 +427,16 @@ def zastap_linie(ed, od, do, nowe):
     if not ustaw_tekst(ed, wynik):
         ustaw_tekst(ed, oryginal)
         raise Blad("edytor nie przyjal nowego tekstu - przywrocono oryginal")
+    if oznacz:
+        user32.SendMessageW(ed, 0x0102, 0x20, 0)  # WM_CHAR spacja na poczatku linii 1 (kursor po SETTEXT w kolumnie 1)
+        for _ in range(20):  # edytor przetwarza wiadomosc z opoznieniem
+            time.sleep(0.1)
+            if tekst_edytora(ed) == " " + wynik:
+                break
+        if tekst_edytora(ed) != " " + wynik:
+            ustaw_tekst(ed, oryginal)
+            raise Blad("nie udalo sie oznaczyc zmiany w edytorze - przywrocono oryginal")
+        wynik = " " + wynik
     return oryginal, wynik
 
 
@@ -639,7 +650,7 @@ def cmd_st_replace(a):
     nowe = _nowe_linie(a)
     glowne = wybierz_okno(a.pid, a.title)
     nazwa, ed = edytor_st(glowne, a.blok)
-    stary, nowy = zastap_linie(ed, a.od, a.do, nowe)
+    stary, nowy = zastap_linie(ed, a.od, a.do, nowe, oznacz=czy_online(glowne))
     sl, nl = stary.count("\r\n") + 1, nowy.count("\r\n") + 1
     print("[%s] zamieniono linie %d-%d (%d nowych); linii w bloku: %d -> %d" % (nazwa, a.od, a.do, len(nowe), sl, nl))
     return 0
@@ -657,7 +668,8 @@ def okna_procesu(pid):
     wynik = []
 
     def cb(hh, _):
-        if pid_okna(hh) == pid and user32.IsWindowVisible(hh) and klasa_okna(hh) in ("#32770", "TForm_UpDownloader"):
+        if pid_okna(hh) == pid and user32.IsWindowVisible(hh) and klasa_okna(hh) in (
+                "#32770", "TForm_UpDownloader", "TForm_OnlineEditSendChangeDialog", "TMessageForm"):
             wynik.append(hh)
         return True
 
@@ -771,6 +783,72 @@ def cmd_online(a):
                         ostatnia_akcja = time.time()
                         print("klik Transfer (%d)" % transfer_klikniec)
     raise Blad("tryb online nie zostal osiagniety w %d s (sprawdz okno ISPSoft)" % a.timeout)
+
+
+# Przyciski Online Edit Mode i Online update na pasku "PLC" (wspolrzedne klienta paska, ISPSoft 3.24).
+ONLINE_EDIT_X, ONLINE_UPDATE_X = 242, 265
+
+
+def _wymagaj_online(glowne):
+    if not czy_online(glowne):
+        raise Blad("ISPSoft nie jest w trybie online (najpierw: online --potwierdzam)")
+
+
+def cmd_online_edit(a):
+    """Wlacza tryb Online Edit Mode (w trybie online): potem st-get / st-replace zmieniaja program w sterowniku
+    dopiero po online-update. Ponowne wywolanie przelacza tryb z powrotem (jak przycisk)."""
+    if not a.potwierdzam:
+        raise Blad("online-edit zmienia program w przypisanym sterowniku (symulator albo PRAWDZIWY) - powtorz z --potwierdzam")
+    glowne = wybierz_okno(a.pid, a.title)
+    _wymagaj_online(glowne)
+    pasek, _ = znajdz_kontrolki(glowne, lista_opcjonalna=True)
+    kliknij(pasek, ONLINE_EDIT_X, ONLINE_Y)
+    time.sleep(2)
+    for d in dialogi_procesu(pid_okna(glowne)):
+        raise Blad("ISPSoft pokazal okno '%s': %s" % (tekst_okna(d), tekst_dialogu(d)))
+    print("przelaczono Online Edit Mode (pasek stanu: 'On-line Edit' = wlaczony)")
+    return 0
+
+
+def cmd_online_update(a):
+    """Online update: kompilacja (jesli potrzebna), potwierdzenie wgrania, czekanie na 'Update Completed!'."""
+    if not a.potwierdzam:
+        raise Blad("online-update wgrywa zmiany do przypisanego sterownika (symulator albo PRAWDZIWY) - powtorz z --potwierdzam")
+    glowne = wybierz_okno(a.pid, a.title)
+    pid = pid_okna(glowne)
+    _wymagaj_online(glowne)
+    pasek, _ = znajdz_kontrolki(glowne, lista_opcjonalna=True)
+    kliknij(pasek, ONLINE_UPDATE_X, ONLINE_Y)
+    start = time.time()
+    potwierdzono = False
+    while time.time() - start < a.timeout:
+        time.sleep(1.0)
+        for h in okna_procesu(pid):
+            kl = klasa_okna(h)
+            if kl == "TForm_OnlineEditSendChangeDialog":  # "After each online update ... Yes / No"
+                print("dialog: potwierdzenie online update -> %s" % _kliknij_przycisk(h, ("Yes", "Tak")))
+                potwierdzono = True
+            elif kl == "TMessageForm":  # tekst jest rysowany, wiec rozpoznanie po kolejnosci
+                _kliknij_przycisk(h, ("OK",))
+                if potwierdzono:
+                    print("Update Completed (%.0f s)" % (time.time() - start))
+                    return 0
+                raise Blad("ISPSoft: 'There is nothing to change!' - program nie jest oznaczony jako zmieniony "
+                           "(zmien tekst przez st-replace w trybie Online Edit)")
+            elif kl == "#32770":
+                tekst = tekst_dialogu(h)
+                if "update completed" in tekst.lower():
+                    _kliknij_przycisk(h, ("OK",))
+                    print("Update Completed (%.0f s)" % (time.time() - start))
+                    return 0
+                if "nothing to change" in tekst.lower():
+                    _kliknij_przycisk(h, ("OK",))
+                    raise Blad("ISPSoft: 'There is nothing to change!' - program nie jest oznaczony jako zmieniony")
+                if "compile" in tekst.lower():
+                    print("dialog: %s -> %s" % (tekst[:60], _kliknij_przycisk(h, ("Yes", "Tak", "OK"))))
+                else:
+                    raise Blad("nieznany dialog ISPSoft '%s': %s" % (tekst_okna(h), tekst))
+    raise Blad("brak potwierdzenia 'Update Completed' w %d s%s" % (a.timeout, "" if potwierdzono else " (dialog potwierdzenia sie nie pojawil)"))
 
 
 def cmd_offline(a):
@@ -978,6 +1056,12 @@ def main():
     po.add_argument("--ponow", type=int, default=20, help="po ilu sekundach bez ruchu ponowic Transfer (domyslnie 20)")
     po.add_argument("--potwierdzam", action="store_true",
                     help="potwierdzenie, ze przypisany sterownik (symulator albo prawdziwy) moze dostac program")
+    for nazwa in ("online-edit", "online-update"):
+        p = sub.add_parser(nazwa)
+        p.add_argument("--pid", type=int)
+        p.add_argument("--title")
+        p.add_argument("--timeout", type=int, default=120)
+        p.add_argument("--potwierdzam", action="store_true", help="potwierdzenie zmiany programu w przypisanym sterowniku")
     pf = sub.add_parser("offline")
     pf.add_argument("--pid", type=int)
     pf.add_argument("--title")
@@ -1003,7 +1087,8 @@ def main():
     try:
         return {"list": cmd_list, "open": cmd_open, "close": cmd_close, "compile": cmd_compile, "read": cmd_read,
                 "save": cmd_save, "st-open": cmd_st_open, "st-get": cmd_st_get, "st-replace": cmd_st_replace,
-                "online": cmd_online, "offline": cmd_offline, "modbus-read": cmd_modbus_read,
+                "online": cmd_online, "offline": cmd_offline, "online-edit": cmd_online_edit,
+                "online-update": cmd_online_update, "modbus-read": cmd_modbus_read,
                 "modbus-write": cmd_modbus_write}[a.cmd](a)
     except Blad as e:
         print("BLAD: %s" % e, file=sys.stderr)
