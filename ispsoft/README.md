@@ -125,6 +125,8 @@ python isp_control.py read    [--pid N | --title T] [--out wynik.txt]   # sam od
   linie `OD..DO` na nowe (z `--plik`, `--tekst` z `\n` jako separatorem linii albo `--usun`); nowych linii może być
   więcej lub mniej niż starych. `DO = OD-1` wstawia nowe linie przed linię `OD`. Typowy przebieg: błąd w linii 22 →
   `st-get --od 20 --do 24` → `st-replace 21 22 --tekst "..."` → `compile`.
+  Uwaga (Git Bash): argument `--tekst` zaczynający się od `/` (np. komentarz `//`) jest przez powłokę zmieniany (`//` → `/`, `/` → ścieżka);
+  używaj wtedy `--plik` (najstabilniej, działa w każdej powłoce) albo ustaw `MSYS_NO_PATHCONV=1`.
 - Edytor to `TSynEdit`: narzędzie czyta cały tekst, składa nowy i ustawia go jednym komunikatem (`WM_SETTEXT`), po czym
   sprawdza odczytem; przy rozbieżności przywraca oryginał. Kursor i klawiatura nie biorą udziału (kliknięcie myszą
   w tle ani Ctrl+Home nie działają w wiadomościach), więc nie ma znaczenia, gdzie użytkownik ustawił kursor. Skutki:
