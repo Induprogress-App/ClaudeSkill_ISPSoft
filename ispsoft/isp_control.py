@@ -744,20 +744,25 @@ def _tryb_ze_zrzutu(glowne):
     return "online" if zielone >= 20 else "offline"
 
 
+def przygotuj_okno(glowne):
+    """Okno widoczne (nawet przykryte albo z fokusem) zostaje bez zmian. Zminimalizowane / ukryte (ISPSoft chowa glowne
+    okno po minimalizacji, a jego zrzut jest wtedy czarny) jest przywracane BEZ aktywacji i przesuwane na spod
+    kolejnosci okien (pod inne okna); nie jest ponownie minimalizowane."""
+    if user32.IsWindowVisible(glowne) and not user32.IsIconic(glowne):
+        return False
+    user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+    user32.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT]
+    user32.ShowWindow(glowne, 4)  # SW_SHOWNOACTIVATE (przywraca zminimalizowane bez fokusu)
+    # HWND_BOTTOM = 1; SWP_NOSIZE|NOMOVE|NOACTIVATE|SHOWWINDOW = 0x1|0x2|0x10|0x40
+    user32.SetWindowPos(glowne, 1, 0, 0, 0, 0, 0x53)
+    time.sleep(0.8)
+    return True
+
+
 def tryb_ispsoft(glowne):
-    """Tryb ISPSoft (offline / online / online-stop / online-edit). Zminimalizowany ISPSoft chowa glowne okno, a jego
-    zrzut jest wtedy czarny - okno jest na ulamek sekundy pokazywane bez aktywacji (SW_SHOWNA), fotografowane
-    i ukrywane z powrotem (moze mignac na ekranie, nie zabiera fokusu)."""
-    ukryte = not user32.IsWindowVisible(glowne)
-    if ukryte:
-        user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
-        user32.ShowWindow(glowne, 8)  # SW_SHOWNA
-        time.sleep(0.8)
-    try:
-        return _tryb_ze_zrzutu(glowne)
-    finally:
-        if ukryte:
-            user32.ShowWindow(glowne, 0)  # SW_HIDE
+    """Tryb ISPSoft (offline / online / online-stop / online-edit), patrz przygotuj_okno."""
+    przygotuj_okno(glowne)
+    return _tryb_ze_zrzutu(glowne)
 
 
 def czy_online(glowne):
