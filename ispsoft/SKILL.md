@@ -21,7 +21,7 @@ Wymaga tylko Pythona 3 – uruchamiaj je jako `python "<katalog skilla>/isp_code
 ## Zasady pracy
 0. **Na początku: `info PROJEKT.isp --jezyk ST`** (albo `LD` – język, w którym będziesz pracować; bez opcji obie
    części). Pokazuje model sterownika, zadania, zakresy pamięci i zapisaną wiedzę o ograniczeniach sterownika
-   (folder `PLC`) – stosuj się do niej. Gdy kompilacja zgłosi błąd wynikający z ograniczenia sterownika albo
+   (folder `PLC` w `%USERPROFILE%\.claude\ispsoft\PLC`, inny: `%ISPSOFT_PLC%`) – stosuj się do niej. Gdy kompilacja zgłosi błąd wynikający z ograniczenia sterownika albo
    użytkownik poda nowe ograniczenie, zaproponuj dopisanie go do właściwego pliku w `PLC` (`AS.md` – seria,
    `<MODEL>.md` – model; sekcje o jednym języku mają w nagłówku `ST` albo `LD`) i dopisz po zgodzie.
 1. **Projekt musi być zamknięty w ISPSoft**, zanim zapiszesz `.isp` (`encode` lub opcja `--encode`).
@@ -40,7 +40,8 @@ Wymaga tylko Pythona 3 – uruchamiaj je jako `python "<katalog skilla>/isp_code
    `python isp_control.py open PROJEKT.isp` (nowa instancja, wypisuje pid), potem
    `python isp_control.py compile --pid N [--out wynik.txt]` (opis: `README.md`). Nie rusza myszy ani okna na wierzchu,
    kilka instancji kompiluje się równolegle. Kod wyjścia 1 = błędy kompilacji. Kod ST bloku otwartego w oknie można czytać i poprawiać wprost:
-   `st-open NAZWA`, `st-get --od A --do B`, `st-replace OD DO --tekst "..."` (potem `compile`) – bez zamykania ISPSoft;
+   `st-open NAZWA`, `st-get --od A --do B`, `st-replace OD DO --plik nowe.txt` (potem `compile`; dłuższy kod i teksty zaczynające się od `/` zawsze przez plik UTF-8 – Git Bash psuje `//` i `/` na początku argumentu `--tekst`; krótkie linie można dać przez `--tekst`, z `MSYS_NO_PATHCONV=1` w Git Bash) – bez zamykania ISPSoft;
+   `online --potwierdzam` wgrywa projekt do sterownika przypisanego w ISPSoft (może to być PRAWDZIWY sterownik – pytaj użytkownika), `offline` wychodzi z online; `modbus-read/-write` (Dn, Mn…; host nielokalny wymaga --potwierdzam) służą do testów na symulatorze. Wyjścia bez adresu czytać przez tymczasowe `M100 := Wyjscie;` w kodzie ST. `status` odczytuje tryb ISPSoft z paska stanu (offline/online/online-stop/online-edit), `run`/`stop --potwierdzam` przełączają RUN/STOP. Zmiany w działającym programie bez zatrzymania: `online-edit --potwierdzam` → `st-replace` → `online-update --potwierdzam` (przy `st-replace` w trybie online na początku linii 1 zostaje jedna spacja – inaczej ISPSoft pisze „nothing to change”).
    zmiana jest tylko w oknie, dopóki nie zapiszesz projektu (`save` nadpisuje plik `.isp` – tylko za zgodą użytkownika
    albo na kopii; opis i ograniczenia: `README.md`).
    Po skończeniu zamknij instancję otwartą
