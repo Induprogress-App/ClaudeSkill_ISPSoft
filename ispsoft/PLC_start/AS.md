@@ -18,6 +18,16 @@ całej serii (błędy kompilacji, ograniczenia, sprawdzone wzorce). Informacje d
 - Domyślne obszary retain: M6000–M8191, D20000–D23000.
 
 ## Język ST
+- Nazwy zmiennych (także lokalnych w FB) nie mogą wyglądać jak adres urządzenia: `X1`, `Y2`, `M5`, `D10`,
+  `T3`, `C1`, `S0`… – błąd 254 „Identifier is the same with system's reserved word” (sprawdzone dla X1, Y1, X2, Y2;
+  `Z1`, `Z2`, `R1`, `R2` przeszły). Używaj np. `Xmin`, `Xc`.
+- Nazwa zmiennej nie może być nazwą instrukcji API – np. `Tmr` (instrukcja `TMR`) daje błąd 254, także jako zmienna
+  lokalna FB (sprawdzone). Używaj np. `Cnt100`, `TimerCnt`.
+- Trygonometria REAL (manual AS PM EN 2024-09, API 1501–1510): `FSIN/FCOS/FTAN(rad, wynik)`,
+  `FASIN/FACOS/FATAN(we, rad)`, `FRAD(deg, rad)`, `FDEG(rad, deg)`. **FATAN daje tylko −π/2…π/2 – brak ATAN2**,
+  kąt 0–360° trzeba liczyć z ćwiartek (wzorzec: FB_PosCheckSector w TurinRotary; kompiluje się – sprawdzone).
+  Wartość bezwzględna: `ABS`/`DABS` (API 1210, liczby całkowite – dla REAL niesprawdzone, bezpieczniej porównania).
+  Manual w PDF: `pdftotext -layout` (Git for Windows) i szukanie po nazwie instrukcji.
 - Enum: po ostatnim elemencie **nie może być przecinka** – błąd kompilacji (sprawdzone).
 - Odwołanie do elementu enuma: `NazwaTypu.Element` (np. `TypKomendy.Start`).
 - Wartość szesnastkowa: `16#00FF`; dostęp do bitu zmiennej: `Status.3 := TRUE;`.

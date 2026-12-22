@@ -21,7 +21,7 @@ Wymaga tylko Pythona 3 – uruchamiaj je jako `python "<katalog skilla>/isp_code
 ## Zasady pracy
 0. **Na początku: `info PROJEKT.isp --jezyk ST`** (albo `LD` – język, w którym będziesz pracować; bez opcji obie
    części). Pokazuje model sterownika, zadania, zakresy pamięci i zapisaną wiedzę o ograniczeniach sterownika
-   (folder `PLC`) – stosuj się do niej. Gdy kompilacja zgłosi błąd wynikający z ograniczenia sterownika albo
+   (folder `PLC` w `%USERPROFILE%\.claude\ispsoft\PLC`, inny: `%ISPSOFT_PLC%`) – stosuj się do niej. Gdy kompilacja zgłosi błąd wynikający z ograniczenia sterownika albo
    użytkownik poda nowe ograniczenie, zaproponuj dopisanie go do właściwego pliku w `PLC` (`AS.md` – seria,
    `<MODEL>.md` – model; sekcje o jednym języku mają w nagłówku `ST` albo `LD`) i dopisz po zgodzie.
 1. **Projekt musi być zamknięty w ISPSoft**, zanim zapiszesz `.isp` (`encode` lub opcja `--encode`).
